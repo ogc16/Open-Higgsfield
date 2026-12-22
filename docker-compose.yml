@@ -10,4 +10,10 @@ services:
       - "127.0.0.1:8787:8787"
     volumes:
       - ./data:/data
+    environment:
+      # Point this at your running Sonnet Studio server to enable the local/sonnet-studio model.
+      - SONNET_STUDIO_URL=${SONNET_STUDIO_URL:-}
+      - SONNET_STUDIO_API_KEY=${SONNET_STUDIO_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped

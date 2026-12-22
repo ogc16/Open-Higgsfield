@@ -28,7 +28,7 @@ import hosted
 from providers import ProviderError
 from providers.base import Output
 
-from . import wan2gp
+from . import sonnet_adapter, wan2gp
 
 ROOT = Path(__file__).parent.parent
 MODELS_DIR = Path(os.environ.get("MODELS_DIR") or ROOT / "models").resolve()
@@ -247,6 +247,17 @@ MODELS = {
 
 MODELS.update(wan2gp.MODELS)          # run by the user's own Wan2GP, not by the engine below
 
+# Sonnet Studio: external HTTP backend configured via SONNET_STUDIO_URL.
+MODELS["local/sonnet-studio"] = {
+    "key": "sonnetstudio",
+    "label": "sonnet-studio",
+    "creator": "Sonnet Studio",
+    "kind": "image",
+    "license": "Depends on your Sonnet Studio backend configuration",
+    "engine": "sonnet",
+    "files": [],
+}
+
 # ── the engine ───────────────────────────────────────────────────────────────────────────
 # Mac (Apple silicon) and Windows can install the engine with one click: the stable-diffusion.cpp release this app was
 # tested with (the same commit as scripts/build_video_engine.sh). Linux builds it from source.
@@ -359,7 +370,13 @@ def _wan2gp(slug: str) -> bool:
     return MODELS[slug].get("engine") == "wan2gp"
 
 
+def _sonnet(slug: str) -> bool:
+    return MODELS[slug].get("engine") == "sonnet"
+
+
 def installed(slug: str) -> bool:
+    if _sonnet(slug):
+        return sonnet_adapter.is_set()
     if _wan2gp(slug):
         return wan2gp.is_set()
     if MODELS[slug]["kind"] == "video":
@@ -377,6 +394,15 @@ def _host(slug: str) -> dict:
     ready_to_use = installed(slug)
     video = MODELS[slug]["kind"] == "video"
     model = MODELS[slug]
+    if _sonnet(slug):
+        return {
+            "slug": slug, "provider": "Sonnet Studio",
+            "modes": model.get("modes", ["text_to_image"]), "price": "Configured via SONNET_STUDIO_URL",
+            "price_value": 0 if ready_to_use else None, "end_image": False,
+            "ratios": model.get("ratios", ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]),
+            "img_tiers": [], "img_qualities": [], "custom_size": "", "durations": None,
+            "ref_max_total_secs": None, "resolutions": [], "res_prices": None, "ref_video_billed": False,
+            "default_resolution": None, "img_formats": [], "img_backgrounds": [], "img_format_text_only": False}
     if _wan2gp(slug):
         sizes = model["sizes"]
         return {
@@ -442,7 +468,11 @@ def _have(slug: str, file: dict) -> bool:
 
 
 def ready(slug: str) -> bool:
-    return slug in MODELS and all(_have(slug, f) for f in MODELS[slug]["files"])
+    if slug not in MODELS:
+        return False
+    if _sonnet(slug):
+        return sonnet_adapter.is_set()
+    return all(_have(slug, f) for f in MODELS[slug]["files"])
 
 
 def status(slug: str) -> dict:
@@ -453,6 +483,13 @@ def status(slug: str) -> dict:
         part = path.with_name(path.name + ".part")
         done += file["size"] if _have(slug, file) else part.stat().st_size if part.is_file() else 0
     job = _downloads.get(slug) or {}
+    if _sonnet(slug):
+        configured = sonnet_adapter.is_set()
+        return {"slug": slug, "label": MODELS[slug]["label"], "license": MODELS[slug]["license"], "ready": configured,
+                "installed": configured, "kind": MODELS[slug]["kind"], "downloading": False, "error": None,
+                "done_bytes": 0, "total_bytes": 0, "sonnet": {"url": sonnet_adapter.target()},
+                "engine": {"installed": True, "installable": False, "installing": False, "error": None,
+                           "done_bytes": 0, "total_bytes": 0, "ffmpeg": True}}
     if _wan2gp(slug):
         return {"slug": slug, "label": MODELS[slug]["label"], "license": MODELS[slug]["license"], "ready": True,
                 "installed": wan2gp.is_set(), "kind": MODELS[slug]["kind"], "downloading": False, "error": None,
@@ -536,6 +573,10 @@ def _usable(body: dict, kind: str) -> str:
     slug = str(body.get("model") or "")
     if slug not in MODELS or MODELS[slug]["kind"] != kind:
         raise ProviderError("That local model is not available.", 400)
+    if _sonnet(slug):
+        if not sonnet_adapter.is_set():
+            raise ProviderError("Set SONNET_STUDIO_URL to use Sonnet Studio.", 400)
+        return slug
     if _wan2gp(slug):
         if not wan2gp.is_set():
             raise ProviderError("Tell the app where Wan2GP is first: use the box under the prompt.", 400)
@@ -550,9 +591,12 @@ def _usable(body: dict, kind: str) -> str:
 async def generate_image(body: dict) -> list[Output]:
     """Runs in a separate process, so running out of memory cannot take the app down with it."""
     slug = _usable(body, "image")
+    model = MODELS[slug]
+    if _sonnet(slug):
+        async with _generating:
+            return await sonnet_adapter.generate_image(body)
     if body.get("input_references"):
         raise ProviderError("This local model makes pictures from text only.", 400)
-    model = MODELS[slug]
     if _wan2gp(slug):
         seed = body.get("seed")
         job = {"prompt": str(body.get("prompt") or ""), "ratio": str(body.get("aspect_ratio")),

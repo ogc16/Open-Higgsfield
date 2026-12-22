@@ -183,7 +183,7 @@ def list_models(kind: str = "video", search: str = "", limit: int = 40) -> list[
     """Models you can pick, cheapest first. `model` is the name to pass back."""
     rows: list[dict] = []
     if kind in ("image", "video"):
-        for model in call("GET", "/studio/api/catalog?kind=" + kind)["models"]:
+        for model in call("GET", "/studio/api/catalog?local=1&kind=" + kind)["models"]:
             for host in model.get("providers") or []:
                 rows.append({"model": host["slug"], "name": model.get("label"), "by": model.get("creator"),
                              "modes": host.get("modes"), "price": host.get("price"), "_cost": host.get("price_value"),
